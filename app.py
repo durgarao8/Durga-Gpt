@@ -15,7 +15,6 @@ import uvicorn
 from fastapi import FastAPI, Request, UploadFile, File, Form
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-
 from langchain_core.messages import (
     HumanMessage,
     AIMessage,
@@ -32,7 +31,7 @@ from database import (
     list_conversations)
 
 from rag import add_document_to_rag
-from tools import set_current_thread_id
+
 
 
 app = FastAPI()
@@ -225,7 +224,15 @@ async def chat_stream(request: Request):
         )
 
     user_message = data.get("message", "")
-    thread_id = data.get("thread_id", "default")
+    thread_id = data.get("thread_id")
+
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        return JSONResponse(
+        {"error": "A valid thread_id is required."},
+        status_code=400
+    )
+
+    thread_id = thread_id.strip()
     selected_model = data.get("model", "gemini-2.5-flash")
 
     if not user_message.strip():
@@ -239,7 +246,7 @@ async def chat_stream(request: Request):
     create_or_update_conversation(thread_id, user_message)
     save_chat_message(thread_id, "user", user_message)
 
-    set_current_thread_id(thread_id)
+    
 
     config = {
         "configurable": {

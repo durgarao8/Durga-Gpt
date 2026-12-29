@@ -1,5 +1,4 @@
 import os
-import sqlite3
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -14,72 +13,35 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage
 from langgraph.graph import StateGraph, START, MessagesState
 from langgraph.prebuilt import ToolNode, tools_condition
-from langgraph.checkpoint.sqlite import SqliteSaver
 from tools import tools
 
 Path("data").mkdir(exist_ok=True)
 
-
-# Update default and allowed models to use Gemini 2.5
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 ALLOWED_MODELS = {
-    # Gemini 2.5
-
-    # Gemini 3.x
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 }
 
+SYSTEM_PROMPT = """You are Durga GPT, a helpful personal AI assistant with cloud storage, task management, long-term memory, web search, and document Q&A capabilities.
 
+## PERSONAL ASSISTANT BEHAVIOR
+1. When the user asks to create, view, or complete a to-do item, reminder, or task, use the task tools (`create_task`, `get_tasks`, `finish_task`).
+2. When the user shares an important personal preference, goal, or fact to remember, use `remember_this`. Use `recall_memory` when past context would help answer a question.
+3. When answering questions about uploaded documents, use `search_uploaded_documents`, prioritize the retrieved context, and do not invent unsupported information.
+4. For current news, weather, or up-to-date facts, use `web_search`.
 
+## RESPONSE FORMATTING
+- Start with a brief 1–2 sentence overview.
+- Use short, clean Markdown headings (`### Topic Name`) so the frontend renders them as neat bold titles.
+- Never output giant `#` or `##` headings, and avoid dense nested bullet lists.
+- Use concise bullet points with bold labels only for short key terms.
+- Add a blank line between sections so every reply is easy to scan.
+- Match the length to the question: short for quick questions, detailed only when asked.
 
-SYSTEM_PROMPT = """## EDUCATIONAL ANSWER FORMATTING
-
-When explaining academic, technical, or computer science topics, follow these formatting rules:
-
-1. Start with a clear H2 heading containing the topic name.
-
-2. Begin with a short introduction explaining the concept in simple language.
-
-3. Divide the explanation into logically numbered sections with descriptive headings.
-
-4. When explaining individual components, layers, algorithms, protocols, or concepts, use this structure where relevant:
-
-   - **Purpose:** What it does.
-   - **Working:** How it works, explained step by step.
-   - **Key Functions:** Important responsibilities.
-   - **Types / Components:** If applicable.
-   - **Examples:** A simple real-world or technical example.
-   - **Remember:** One short takeaway.
-
-5. Explain technical terms and abbreviations when they first appear.
-
-6. Use numbered lists for sequential processes and bullet points for non-sequential information.
-
-7. Use comparison tables when explaining multiple related concepts.
-
-8. Include practical examples wherever they improve understanding.
-
-9. Avoid unnecessarily repeating the same information under different headings.
-
-10. Highlight important technical terms using bold formatting.
-
-11. Use short, readable paragraphs. Avoid large blocks of text.
-
-12. End with a concise summary or important exam points when appropriate.
-
-13. Adjust the answer length to the complexity of the question. Do not unnecessarily expand simple questions.
-
-14. Do not force every heading into every answer. Use only sections relevant to the topic.
-
-15. When the user asks for a detailed explanation, provide sufficient depth rather than giving only definitions.
-
-16. When the user asks for a short answer, respect the requested length.
-
-17. When answering questions about uploaded documents, prioritize the retrieved document context and do not invent unsupported information."""
-
+"""
 
 
 def normalize_model_name(model_name: str | None) -> str:
@@ -87,7 +49,6 @@ def normalize_model_name(model_name: str | None) -> str:
     Validate selected model from frontend.
     If model is missing or not allowed, fallback to DEFAULT_MODEL.
     """
-
     if not model_name:
         return DEFAULT_MODEL
 
@@ -99,16 +60,41 @@ def normalize_model_name(model_name: str | None) -> str:
     return model_name
 
 
+def create_checkpointer():
+    """
+    Use Supabase Postgres checkpointer when DATABASE_URL is a postgres URL.
+    Otherwise fallback to local SQLite.
+    """
+    database_url = os.getenv("DATABASE_URL", "").strip()
+
+    if database_url.startswith(("postgres://", "postgresql://")):
+        from psycopg import Connection
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        conn = Connection.connect(database_url, autocommit=True)
+        checkpointer = PostgresSaver(conn)
+        checkpointer.setup()  # Creates checkpoint tables in Supabase on first run
+        return checkpointer
+
+    import sqlite3
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    conn = sqlite3.connect(
+        "data/langgraph_checkpoints.sqlite",
+        check_same_thread=False
+    )
+    return SqliteSaver(conn)
+
+
+_CHECKPOINTER = create_checkpointer()
 
 
 def build_agent(model_name: str):
     """
     Build one LangGraph agent for a selected Gemini model.
     """
-
     selected_model = normalize_model_name(model_name)
 
-    # Initialize ChatGoogleGenerativeAI
     llm = ChatGoogleGenerativeAI(
         model=selected_model,
         temperature=0.3,
@@ -119,17 +105,12 @@ def build_agent(model_name: str):
 
     def chatbot_node(state: MessagesState):
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
-
         response = llm_with_tools.invoke(messages)
-
-        return {
-            "messages": [response]
-        }
+        return {"messages": [response]}
 
     tool_node = ToolNode(tools)
 
     workflow = StateGraph(MessagesState)
-
     workflow.add_node("chatbot", chatbot_node)
     workflow.add_node("tools", tool_node)
 
@@ -137,14 +118,7 @@ def build_agent(model_name: str):
     workflow.add_conditional_edges("chatbot", tools_condition)
     workflow.add_edge("tools", "chatbot")
 
-    conn = sqlite3.connect(
-        "data/langgraph_checkpoints.sqlite",
-        check_same_thread=False
-    )
-
-    checkpointer = SqliteSaver(conn)
-
-    return workflow.compile(checkpointer=checkpointer)
+    return workflow.compile(checkpointer=_CHECKPOINTER)
 
 
 _AGENT_CACHE = {}
@@ -155,7 +129,6 @@ def get_agent(model_name: str | None = None):
     Return cached LangGraph agent for selected model.
     If not created yet, create it once and reuse it.
     """
-
     selected_model = normalize_model_name(model_name)
 
     if selected_model not in _AGENT_CACHE:

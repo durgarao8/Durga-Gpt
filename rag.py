@@ -24,7 +24,6 @@ import docx2txt
 # --------------------------------------------------
 
 Path("uploads").mkdir(exist_ok=True)
-Path("chroma_db").mkdir(exist_ok=True)
 
 
 # --------------------------------------------------
@@ -37,14 +36,39 @@ embeddings = GoogleGenerativeAIEmbeddings(
 
 
 # --------------------------------------------------
-# CHROMADB
+# VECTOR STORE (SUPABASE PGVECTOR WITH CHROMA FALLBACK)
 # --------------------------------------------------
 
-vectorstore = Chroma(
-    collection_name="agentic_chatbot_docs",
-    embedding_function=embeddings,
-    persist_directory="chroma_db"
-)
+COLLECTION_NAME = "agentic_chatbot_docs"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+if DATABASE_URL.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+    pg_url = DATABASE_URL
+    if pg_url.startswith("postgres://"):
+        pg_url = pg_url.replace("postgres://", "postgresql+psycopg://", 1)
+    elif pg_url.startswith("postgresql://"):
+        pg_url = pg_url.replace("postgresql://", "postgresql+psycopg://", 1)
+
+    from langchain_postgres import PGVector
+
+    vectorstore = PGVector(
+        embeddings=embeddings,
+        collection_name=COLLECTION_NAME,
+        connection=pg_url,
+        use_jsonb=True,
+    )
+    print("RAG Vector Store: Supabase pgvector (cloud)")
+else:
+    from langchain_chroma import Chroma
+
+    Path("chroma_db").mkdir(exist_ok=True)
+    vectorstore = Chroma(
+        collection_name=COLLECTION_NAME,
+        embedding_function=embeddings,
+        persist_directory="chroma_db",
+    )
+    print("RAG Vector Store: Local ChromaDB")
+
 
 
 # --------------------------------------------------
